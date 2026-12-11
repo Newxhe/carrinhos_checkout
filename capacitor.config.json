@@ -1,2 +1,9 @@
-{"appId":"br.com.tf.checkoutcarrinhos","appName":"Checkout","webDir":"www",
- "android":{"allowMixedContent":false,"captureInput":true}}
+{
+ "appId": "br.com.tf.checkoutcarrinhos",
+ "appName": "Triagem",
+ "webDir": "www",
+ "android": {
+  "allowMixedContent": false,
+  "captureInput": true
+ }
+}

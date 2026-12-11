@@ -9,7 +9,7 @@
 # 3. Base acumulada: DROPA tudo a partir dessa data e entra a extração nova.
 # 4. Cruza com relatorios/oc_data/oc_data.parquet: OC com FIM DA SEPARAÇÃO
 #    preenchido = finalizada = aparece no app.
-# 5. Sobe:
+# 5. Sobe (e carrega a tabela checkout.carrinhos que o app lê, só as últimas APP_HORAS):
 #      relatorios/checkout/separacao_analitica.parquet  (base acumulada, por item)
 #      relatorios/checkout/carrinhos_oc.parquet         (base do app, por carrinho)
 #
@@ -35,6 +35,7 @@ SUPABASE_KEY = os.environ.get("SUPABASE_SERVICE_KEY", "").strip() or ""
 
 CARGA_INICIAL_DIAS = 3       # 1ª rodada (sem base ainda): o app só precisa das OCs recentes
 JANELA_DIAS = 45             # base acumulada guarda só esse histórico (mesma janela do oc_data)
+APP_HORAS = 48               # o app recebe OCs incluídas ou finalizadas nas últimas 48 h (e as em separação)
 REVISITA_DIAS = 3            # OC sem fim da separação até 3 dias atrás é extraída de novo; mais velha que isso é exceção
 TIMEOUT_RELATORIO = 20 * 60 * 1000
 AGENTE = "000019"
@@ -241,12 +242,13 @@ def atualizar_carrinhos():
         final = final[final["data_inclusao"] >= agora - timedelta(days=JANELA_DIAS)]
         final = final.sort_values(["data_inclusao", "oc"], kind="stable").reset_index(drop=True)
 
-        # ===================== 5. BASE DO APP: só OC com fim da separação =====================
+        # ===================== 5. BASE DO APP: carrinhos já separados (OC finalizada ou ainda em separação) =====================
         status_fora = {"Cancelado", "Separado e Cancelado"}
+        # separação da OC acabou = fim da separação no OC por data OU nenhum item pendente no relatório
+        pendente = final[final["status_item"].eq("Pendente")].groupby("chave").size()
         v = final[~final["status_item"].isin(status_fora)
                   & ~final["carrinho"].str.match(r"^CARRINHO_", case=False)      # carrinhos provisórios do MHA
-                  & (final["qtd_separada"] > 0)
-                  & final["chave"].isin(finalizadas)]
+                  & (final["qtd_separada"] > 0)]
         app = v.groupby(["chave", "carrinho"]).agg(
             oc=("oc", "first"),
             box=("box", lambda s: s[s != ""].mode().iat[0] if (s != "").any() else ""),
@@ -260,16 +262,33 @@ def atualizar_carrinhos():
         app = app.merge(oc_data[["chave", "pedido_linx", "nf", "fim_separacao", "fim_conferencia"]]
                         .drop_duplicates("chave"), on="chave", how="left")
         app["transportadora"] = ""  # virá de outro relatório
+        app["sep_finalizada"] = app["chave"].isin(finalizadas) | ~app["chave"].isin(pendente.index)
+        app = app.merge(final.groupby("chave")["data_inclusao"].min().rename("data_inclusao"), on="chave", how="left")
         app = app[["oc", "carrinho", "box", "qtd_pecas", "transportadora", "limite_expedicao", "fim_separacao",
-                   "fim_conferencia", "nf", "pedido_linx", "qtd_skus", "qtd_carrinhos", "separador"]] \
+                   "fim_conferencia", "nf", "pedido_linx", "qtd_skus", "qtd_carrinhos", "separador", "sep_finalizada", "data_inclusao"]] \
             .sort_values(["limite_expedicao", "oc", "carrinho"]).reset_index(drop=True)
-        print(f"App: {len(app):,} carrinhos em {app['oc'].nunique():,} OCs com fim da separação")
+        print(f"App: {len(app):,} carrinhos em {app['oc'].nunique():,} OCs "
+              f"({app.loc[app['sep_finalizada'], 'oc'].nunique():,} com separação finalizada)")
 
         # ===================== 6. ENVIO =====================
         if base is not None and not base.empty and len(final) < 0.5 * len(base):
             sys.exit("Base final menos da metade da anterior; envio cancelado por segurança.")
         subir(final.drop(columns="chave"), ARQ_BASE, pasta)
         subir(app, ARQ_APP, pasta)
+
+        # ===================== 7. TABELA DO APP (checkout.carrinhos via função) =====================
+        janela = agora - timedelta(hours=APP_HORAS)
+        recentes = app[(app["fim_separacao"] >= janela) | (app["data_inclusao"] >= janela)
+                       | (~app["sep_finalizada"] & (app["data_inclusao"] >= agora - timedelta(days=REVISITA_DIAS)))].copy()
+        for c in ["limite_expedicao", "fim_separacao"]:
+            recentes[c] = recentes[c].dt.strftime("%Y-%m-%dT%H:%M:%S")
+        dados = recentes[["oc", "carrinho", "box", "qtd_pecas", "transportadora", "limite_expedicao", "fim_separacao", "sep_finalizada"]] \
+            .astype(object).where(recentes.notna(), None).to_dict("records")
+        r = requests.post(f"{SUPABASE_URL}/rest/v1/rpc/ck_carregar_carrinhos", timeout=300,
+                          headers={**cab_sb, "Content-Type": "application/json"}, json={"p_dados": dados})
+        if not r.ok:
+            sys.exit(f"Supabase: erro {r.status_code} ao carregar o app: {r.text[:300]}")
+        print(f"App (tabela): {len(dados):,} carrinhos das últimas {APP_HORAS} h -> {r.json()}")
 
 
 if __name__ == "__main__":

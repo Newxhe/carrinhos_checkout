@@ -33,7 +33,7 @@ MHA_USUARIO = os.environ.get("MHA_USUARIO", "").strip() or ""          # <- ou p
 MHA_SENHA = os.environ.get("MHA_SENHA", "").strip() or ""              # <- ou preencha aqui
 SUPABASE_KEY = os.environ.get("SUPABASE_SERVICE_KEY", "").strip() or ""
 
-CARGA_INICIAL_DIAS = 30      # 1ª rodada (sem base ainda)
+CARGA_INICIAL_DIAS = 3       # 1ª rodada (sem base ainda): o app só precisa das OCs recentes
 JANELA_DIAS = 45             # base acumulada guarda só esse histórico (mesma janela do oc_data)
 REVISITA_DIAS = 3            # OC sem fim da separação até 3 dias atrás é extraída de novo; mais velha que isso é exceção
 TIMEOUT_RELATORIO = 20 * 60 * 1000
@@ -105,37 +105,84 @@ def atualizar_carrinhos():
         # ===================== 2. EXTRAÇÃO =====================
         with sync_playwright() as p:
             browser = p.chromium.launch(headless=True)
-            context = browser.new_context(accept_downloads=True)
+            context = browser.new_context(accept_downloads=True, locale="pt-BR",
+                                          timezone_id="America/Sao_Paulo", viewport={"width": 1600, "height": 1000})
             page = context.new_page()
-            page.goto(MHA_LOGIN_URL, wait_until="load")
-            page.fill('xpath=//*[@id="txtCpnCodigo"]', "1")
-            page.fill('xpath=//*[@id="txtpltCodigo"]', "02")
-            page.fill('xpath=//*[@id="txtusrcodigo"]', MHA_USUARIO)
-            page.fill('xpath=//*[@id="txtusrSenha"]', MHA_SENHA)
-            with page.expect_navigation():
-                page.click('xpath=//*[@id="btnLogin"]')
+            alertas = []
+            context.on("dialog", lambda dlg: (alertas.append(dlg.message), print(f"  Alerta do MHA: {dlg.message}"), dlg.accept()))
 
-            page.goto(MHA_REL_URL, wait_until="load")
-            page.click('xpath=//*[@id="chkSEPDATAINCLUSAO"]')
-            page.click('xpath=//*[@id="chkAGECODIGO"]')
-            page.fill('xpath=//*[@id="pSEPDATAINCLUSAOINI"]', data_ini)
-            page.fill('xpath=//*[@id="pSEPDATAINCLUSAOFIM"]', data_fim)
-            page.fill('xpath=//*[@id="AGECODIGOINITextBox"]', AGENTE)
-            page.fill('xpath=//*[@id="AGECODIGOFIMTextBox"]', AGENTE)
+            def diagnostico(pg, nome):
+                """Salva print e HTML da tela para baixar em Actions > Artifacts."""
+                os.makedirs("diagnostico", exist_ok=True)
+                try:
+                    pg.screenshot(path=f"diagnostico/{nome}.png", full_page=True)
+                    with open(f"diagnostico/{nome}.html", "w", encoding="utf-8") as fh:
+                        fh.write(pg.content())
+                    print(f"  Diagnóstico salvo: diagnostico/{nome}.png | url: {pg.url}")
+                except Exception as e:
+                    print(f"  Não consegui salvar diagnóstico: {e}")
 
-            with page.expect_popup(timeout=TIMEOUT_RELATORIO) as popup_info:
-                page.click('xpath=//*[@id="btnVisualizar"]')
-            page1 = popup_info.value
-            page1.wait_for_load_state("load", timeout=TIMEOUT_RELATORIO)
-            page1.get_by_role("button", name="Exportar este relatório").wait_for(state="visible", timeout=TIMEOUT_RELATORIO)
-            page1.get_by_role("button", name="Exportar este relatório").click()
-            page1.get_by_role("button", name="Clique aqui para acessar opções", exact=True).click()
-            page1.get_by_role("menuitem", name="Somente dados de pasta de").click()
-            with page1.expect_download(timeout=TIMEOUT_RELATORIO) as d:
-                page1.get_by_role("button", name="Exportar", exact=True).click()
-            download = d.value
-            arquivo = os.path.join(pasta, download.suggested_filename or "separacao.xlsx")
-            download.save_as(arquivo)
+            def preencher_data(seletor, valor):
+                campo = page.locator(seletor)
+                campo.click()
+                campo.fill("")
+                campo.press_sequentially(valor.replace("/", ""), delay=60)   # respeita a máscara dd/mm/aaaa
+                campo.press("Tab")
+                if campo.input_value() != valor:
+                    campo.fill(valor)                                         # campo sem máscara
+                    campo.press("Tab")
+                print(f"  {seletor} = {campo.input_value()}")
+
+            try:
+                print("Login no MHA...")
+                page.goto(MHA_LOGIN_URL, wait_until="load")
+                page.fill('xpath=//*[@id="txtCpnCodigo"]', "1")
+                page.fill('xpath=//*[@id="txtpltCodigo"]', "02")
+                page.fill('xpath=//*[@id="txtusrcodigo"]', MHA_USUARIO)
+                page.fill('xpath=//*[@id="txtusrSenha"]', MHA_SENHA)
+                with page.expect_navigation():
+                    page.click('xpath=//*[@id="btnLogin"]')
+                if "frmlogin" in page.url.lower():
+                    diagnostico(page, "1_login")
+                    sys.exit("Login não concluído (ainda na tela de login). Confira MHA_USUARIO e MHA_SENHA.")
+                print("  Login ok")
+
+                print("Abrindo relatório de separação...")
+                page.goto(MHA_REL_URL, wait_until="load")
+                page.locator("#chkSEPDATAINCLUSAO").check()     # check() não desmarca se já vier marcado
+                page.locator("#chkAGECODIGO").check()
+                page.wait_for_timeout(500)
+                preencher_data("#pSEPDATAINCLUSAOINI", data_ini)
+                preencher_data("#pSEPDATAINCLUSAOFIM", data_fim)
+                page.fill("#AGECODIGOINITextBox", AGENTE)
+                page.fill("#AGECODIGOFIMTextBox", AGENTE)
+                diagnostico(page, "2_filtros")
+
+                print("Clicando em Visualizar...")
+                with context.expect_page(timeout=180_000) as nova:          # a janela do relatório abre na hora;
+                    page.click("#btnVisualizar")                            # o que demora é carregar dentro dela
+                page1 = nova.value
+                print(f"  Janela do relatório aberta: {page1.url}")
+                page1.wait_for_load_state("load", timeout=TIMEOUT_RELATORIO)
+
+                print("Aguardando o relatório ficar pronto para exportar...")
+                exportar = page1.get_by_role("button", name="Exportar este relatório")
+                exportar.wait_for(state="visible", timeout=TIMEOUT_RELATORIO)
+                exportar.click()
+                page1.get_by_role("button", name="Clique aqui para acessar opções", exact=True).click()
+                page1.get_by_role("menuitem", name="Somente dados de pasta de").click()
+                with page1.expect_download(timeout=TIMEOUT_RELATORIO) as d:
+                    page1.get_by_role("button", name="Exportar", exact=True).click()
+                download = d.value
+                arquivo = os.path.join(pasta, download.suggested_filename or "separacao.xlsx")
+                download.save_as(arquivo)
+            except Exception as e:
+                for i, pg in enumerate(context.pages):
+                    diagnostico(pg, f"erro_janela{i}")
+                if alertas:
+                    print("  Alertas exibidos pelo MHA: " + " | ".join(alertas))
+                browser.close()
+                sys.exit(f"Falha na extração: {type(e).__name__}: {str(e).splitlines()[0]}")
             browser.close()
         print(f"Separação {data_ini} a {data_fim} extraída.")
 

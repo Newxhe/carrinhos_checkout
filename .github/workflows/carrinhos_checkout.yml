@@ -28,7 +28,16 @@ jobs:
 
       - name: Extrair separação e atualizar base do app
         env:
+          PYTHONUNBUFFERED: "1"
           MHA_USUARIO: ${{ secrets.MHA_USUARIO }}
           MHA_SENHA: ${{ secrets.MHA_SENHA }}
           SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
         run: python extracao_carrinhos_checkout.py
+
+      - name: Guardar prints de diagnóstico (se falhar)
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: diagnostico-mha
+          path: diagnostico/
+          retention-days: 7

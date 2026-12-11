@@ -1,0 +1,34 @@
+name: Carrinhos checkout (MHA -> Supabase)
+
+on:
+  schedule:
+    - cron: "20 * * * *"     # de hora em hora, no minuto 20 (UTC) — depois do oc_por_data
+  workflow_dispatch:          # botão "Run workflow" para rodar na mão
+
+concurrency:
+  group: carrinhos-checkout
+  cancel-in-progress: false   # se uma rodada atrasar, a próxima espera em vez de rodar junto
+
+jobs:
+  atualizar:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Instalar dependências
+        run: |
+          pip install -r requirements.txt
+          python -m playwright install --with-deps chromium
+
+      - name: Extrair separação e atualizar base do app
+        env:
+          MHA_USUARIO: ${{ secrets.MHA_USUARIO }}
+          MHA_SENHA: ${{ secrets.MHA_SENHA }}
+          SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
+        run: python extracao_carrinhos_checkout.py

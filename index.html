@@ -258,7 +258,7 @@ header{flex:none;padding:0 12px;border-bottom:1px solid var(--soft)}
 {
 /* ===== servidor (Supabase · relatorios-logistica) ===== */
 var CFG={url:'https://yyzkjyxstooklojlvteb.supabase.co',key:'sb_publishable_PJnNjl4xy3ppXa4tpPVLqQ_xinVcK5Y'};
-var POLL_MS=3000;
+var POLL_MS=8000;   // 8 s: os próprios bipes já atualizam na hora
 var MOTIVOS=['Falta de peça','Carrinho não localizado','Avaria','Divergência de quantidade','Outro'];
 var MOTIVOS_LIB=['Autorizado: falta de peça','Cancelamento parcial','Carrinho segue depois','Outro'];
 
@@ -451,7 +451,7 @@ function rup(m,exc){var o=RES.o;api('ck_ruptura',{p_token:S.token,p_oc:o.oc,p_mo
 /* ---------------- sincronização ---------------- */
 var sinc=false;
 function atualizar(){
-  if(!S||sinc)return Promise.resolve();sinc=true;
+  if(!S||sinc||document.hidden)return Promise.resolve();sinc=true;
   return api('ck_estado',{p_token:S.token}).then(function(e){
     EST=e;$('meBtn').innerHTML=avatar(S.login,28);
     (e.eventos||[]).forEach(function(v,i,a){if(i===a.length-1)toast(v.de,v.msg)});

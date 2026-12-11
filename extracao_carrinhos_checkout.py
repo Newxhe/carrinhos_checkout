@@ -142,10 +142,14 @@ def atualizar_carrinhos():
                 page.fill('xpath=//*[@id="txtusrSenha"]', MHA_SENHA)
                 with page.expect_navigation():
                     page.click('xpath=//*[@id="btnLogin"]')
-                if "frmlogin" in page.url.lower():
+                page.wait_for_load_state("load")
+                # o MHA fica na própria tela de login e só mostra "OK !" quando entra
+                msg = page.locator("body").inner_text()
+                if "OK" not in msg:
                     diagnostico(page, "1_login")
-                    sys.exit("Login não concluído (ainda na tela de login). Confira MHA_USUARIO e MHA_SENHA.")
-                print("  Login ok")
+                    print("  ATENÇÃO: o MHA não mostrou 'OK !' após o login; tentando seguir mesmo assim.")
+                else:
+                    print("  Login ok")
 
                 print("Abrindo relatório de separação...")
                 page.goto(MHA_REL_URL, wait_until="load")

@@ -126,6 +126,15 @@ header{flex:none;padding:0 12px;border-bottom:1px solid var(--soft)}
 .meter{height:5px;border-radius:99px;background:var(--soft);overflow:hidden;margin:3px 0 2px}
 .meter i{display:block;height:100%;border-radius:99px;background:var(--ok)}
 .bx.amarelo .meter i{background:var(--amber)}.bx.vermelho .meter i{background:var(--red)}.bx.exc .meter i{background:#6b21a8}
+.boxes.duas{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));grid-auto-rows:minmax(0,1fr);grid-gap:6px;padding:6px 8px}
+.boxes.duas .bx{max-height:none;border:1px solid var(--soft);border-radius:10px;padding:4px 6px}
+.boxes.duas .bxn{width:34px;height:34px;margin-right:6px}
+.boxes.duas .bxn b{font-size:15px}
+.boxes.duas .bxn small{font-size:8px}
+.boxes.duas .bxi .l1{flex-direction:column;align-items:flex-start}
+.boxes.duas .bxi .l1 b{font-size:14px}
+.boxes.duas .bxi .l1 span{font-size:11px}
+.boxes.duas .l2{display:none}
 .bxi .l2{font-size:11px;color:var(--mut);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 </style>
 <div class="area" id="area" hidden>
@@ -314,6 +323,7 @@ function renderHome(){
   var c=EST.contadores||{};
   $('cnt').innerHTML='<div class="a"><b>'+(c.aguardando||0)+'</b><span>aguardando</span></div><div class="g"><b>'+(c.completas||0)+'</b><span>p/ casar</span></div><div class="r"><b>'+(c.rupturas||0)+'</b><span>rupturas</span></div><div><b>'+((c.unicos_hoje||0)+(c.casadas_hoje||0))+'</b><span>liberadas hoje</span></div>';
   var bs=(EST.boxes||[]).filter(function(b){return b.box>0||b.ocs>0});
+  $('boxes').className='boxes'+(bs.length>5?' duas':'');
   $('boxes').innerHTML=bs.map(function(b){
     var cls=corBox(b),lim=b.box===0?Math.max(b.ocs,1):EST.limite,pct=Math.min(100,Math.round(b.ocs/lim*100));
     var st=b.box===0?'área de exceção':cls==='vermelho'?'Lotado':cls==='amarelo'?'Atenção':'Disponível';

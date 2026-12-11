@@ -2,11 +2,9 @@
 # Carrinhos para o checkout (MHA) -> parquets no Storage do Supabase
 # Roda no GitHub Actions, no mesmo esquema do oc_por_data.
 #
-# 1. Descobre de onde extrair: data da última atualização da base acumulada
-#    (ou a inclusão da OC aberta mais antiga dos últimos REVISITA_DIAS, se for anterior),
-#    para não perder OC que ainda estava em separação na rodada passada.
-# 2. Extrai o Relatório de Separação Analítica (Agente 000019) só desse período.
-# 3. Base acumulada: DROPA tudo a partir dessa data e entra a extração nova.
+# 1. Período: sempre 30 dias de antecedência (data de inclusão da OC).
+# 2. Extrai o Relatório de Separação Analítica (Agente 000019) desse período.
+# 3. Base acumulada: DROPA tudo a partir dessa data e entra a extração nova (histórico de 45 dias).
 # 4. Cruza com relatorios/oc_data/oc_data.parquet: OC com FIM DA SEPARAÇÃO
 #    preenchido = finalizada = aparece no app.
 # 5. Sobe (e carrega a tabela checkout.carrinhos que o app lê, só as últimas APP_HORAS):
@@ -33,10 +31,9 @@ MHA_USUARIO = os.environ.get("MHA_USUARIO", "").strip() or ""          # <- ou p
 MHA_SENHA = os.environ.get("MHA_SENHA", "").strip() or ""              # <- ou preencha aqui
 SUPABASE_KEY = os.environ.get("SUPABASE_SERVICE_KEY", "").strip() or ""
 
-CARGA_INICIAL_DIAS = 3       # 1ª rodada (sem base ainda): o app só precisa das OCs recentes
+ANTECEDENCIA_DIAS = 30       # o relatório sempre pega as OCs incluídas nos últimos 30 dias
 JANELA_DIAS = 45             # base acumulada guarda só esse histórico (mesma janela do oc_data)
 APP_HORAS = 48               # o app recebe OCs incluídas ou finalizadas nas últimas 48 h (e as em separação)
-REVISITA_DIAS = 3            # OC sem fim da separação até 3 dias atrás é extraída de novo; mais velha que isso é exceção
 TIMEOUT_RELATORIO = 20 * 60 * 1000
 AGENTE = "000019"
 
@@ -85,20 +82,14 @@ def atualizar_carrinhos():
     oc_data["chave"] = chave_oc(oc_data["oc"])
     finalizadas = set(oc_data.loc[oc_data["fim_separacao"].notna(), "chave"])
 
+    # sempre 30 dias de antecedência: OC incluída há semanas ainda pode estar sendo separada hoje
+    corte = (agora - timedelta(days=ANTECEDENCIA_DIAS)).replace(hour=0, minute=0, second=0, microsecond=0)
     if base is None or base.empty:
-        corte = (agora - timedelta(days=CARGA_INICIAL_DIAS)).replace(hour=0, minute=0, second=0, microsecond=0)
-        print("Base acumulada ainda não existe: carga inicial.")
+        print(f"Base acumulada ainda não existe: carga inicial a partir de {corte:%d/%m/%Y}.")
     else:
         base["chave"] = chave_oc(base["oc"])
-        ultima = base["data_inclusao"].max().normalize()
-        canceladas = set(base.groupby("chave")["status_item"].agg(lambda s: set(s) <= {"Cancelado", "Separado e Cancelado"})
-                             .loc[lambda x: x].index)
-        abertas = base.loc[~base["chave"].isin(finalizadas) & ~base["chave"].isin(canceladas)
-                           & (base["data_inclusao"] >= (agora - timedelta(days=REVISITA_DIAS)).replace(hour=0, minute=0)),
-                           "data_inclusao"]
-        corte = min(ultima, abertas.min().normalize()) if not abertas.empty else ultima
-        print(f"Última atualização da base: {ultima:%d/%m/%Y} | OC aberta mais antiga: "
-              f"{'-' if abertas.empty else f'{abertas.min():%d/%m/%Y}'} | extraindo a partir de {corte:%d/%m/%Y}")
+        print(f"Última atualização da base: {base['data_inclusao'].max():%d/%m/%Y %H:%M} | "
+              f"extraindo a partir de {corte:%d/%m/%Y} ({ANTECEDENCIA_DIAS} dias de antecedência)")
 
     data_ini, data_fim = corte.strftime("%d/%m/%Y"), agora.strftime("%d/%m/%Y")
 
@@ -279,7 +270,7 @@ def atualizar_carrinhos():
         # ===================== 7. TABELA DO APP (checkout.carrinhos via função) =====================
         janela = agora - timedelta(hours=APP_HORAS)
         recentes = app[(app["fim_separacao"] >= janela) | (app["data_inclusao"] >= janela)
-                       | (~app["sep_finalizada"] & (app["data_inclusao"] >= agora - timedelta(days=REVISITA_DIAS)))].copy()
+                       | ~app["sep_finalizada"]].copy()   # em separação: entra qualquer OC dos 30 dias
         for c in ["limite_expedicao", "fim_separacao"]:
             recentes[c] = recentes[c].dt.strftime("%Y-%m-%dT%H:%M:%S")
         dados = recentes[["oc", "carrinho", "box", "qtd_pecas", "transportadora", "limite_expedicao", "fim_separacao", "sep_finalizada"]] \
